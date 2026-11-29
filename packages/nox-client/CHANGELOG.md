@@ -2,6 +2,27 @@
 
 All notable changes to `@hisoka-io/nox-client`.
 
+## Unreleased
+
+Additive; every 0.10.0 call behaves as before.
+
+### Added
+
+- `gas.actionGasHeadroom` (bigint, default `0n`, also in `PAID_EXECUTE_DEFAULTS`): gas added to an estimated
+  action gas limit after `gas.actionMarginBps`, so the estimated limit is
+  `ceil(estimate * actionMarginBps / 10000) + actionGasHeadroom`. A declared `action.gasLimit` is used as given.
+  A DarkPool caller passes the tree checkpoint bound here, or declares `action.gasLimit` with it included.
+
+### Changed
+
+- `PaidPaymentSource.paymentId` is documented as an adapter-defined 32-byte id that the EntryPoint consumes
+  once; an adapter may use a fresh random id and bind the fee note through its own proof.
+
+### Tested
+
+- A zero-value `checkpoint()` call (selector `0xc2c4c5c1`) to a pool address is quoted, simulated and settled
+  through `executePaid`.
+
 ## 0.10.0 (2026-11-11)
 
 Depends on `@hisoka-io/nox-wasm` 0.3.0.

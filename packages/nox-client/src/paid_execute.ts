@@ -102,6 +102,8 @@ export const PAID_EXECUTE_DEFAULTS = {
   dataFeeHeadroomBps: 5_000,
   /** Multiplier, in basis points, applied to an estimated action gas limit (15000 is 1.5x). */
   actionMarginBps: 15_000,
+  /** Gas added to an estimated action gas limit after `actionMarginBps`. */
+  actionGasHeadroom: 0n,
   /** Added to `exitGasBufferBps` after an exit answers a submission with `GasCapExceeded`. */
   exitGasBufferStepBps: 1_000,
   minSubmitHeadroomSecs: 12,
@@ -127,7 +129,10 @@ export type PaidExecutionClient = Pick<
 export interface PaidAction {
   readonly target: string;
   readonly data: Uint8Array;
-  /** Used as given. When omitted, the limit is estimated through the chain reader. */
+  /**
+   * Used as given, with no margin or headroom. When omitted, the limit is the
+   * preflight estimate times `gas.actionMarginBps`, plus `gas.actionGasHeadroom`.
+   */
   readonly gasLimit?: bigint;
   readonly trackedAssets?: readonly string[];
   /** Bytes of action return data hashed into the settlement, up to 4096. Default 256. */
@@ -137,7 +142,11 @@ export interface PaidAction {
 export interface PaidPaymentSource {
   readonly adapter: string;
   readonly feeAsset: string;
-  /** 32 bytes defined by the adapter, such as the nullifier of the fee note. */
+  /**
+   * 32-byte id defined by the adapter. The EntryPoint consumes it once
+   * (`isPaymentConsumed`); an adapter may use a fresh random id and bind the
+   * fee note through its own proof.
+   */
   readonly paymentId: Uint8Array;
   /** `paymentGasLimit` of the quote. */
   readonly gasLimit: bigint;
@@ -212,6 +221,12 @@ export interface PaidGasOptions {
   readonly capHeadroomBps?: number;
   readonly dataFeeHeadroomBps?: number;
   readonly actionMarginBps?: number;
+  /**
+   * Gas added to an estimated action gas limit after `actionMarginBps`, for
+   * work the estimate cannot see, such as state that falls due between the
+   * estimate and execution. Ignored when `action.gasLimit` is given.
+   */
+  readonly actionGasHeadroom?: bigint;
   /** Upper clamp on the planned `maximumTransactionGas`. */
   readonly maximumTransactionGas?: bigint;
 }
@@ -943,6 +958,7 @@ interface Settings {
   readonly capHeadroomBps: number;
   readonly dataFeeHeadroomBps: number;
   readonly actionMarginBps: number;
+  readonly actionGasHeadroom: bigint;
   readonly maximumTransactionGas: bigint | undefined;
   readonly minSubmitHeadroomSecs: number;
   readonly maxExits: number;
@@ -1007,6 +1023,10 @@ function resolveSettings(options: ExecutePaidOptions): Settings {
   if (!Number.isSafeInteger(actionMarginBps) || actionMarginBps < Number(BPS)) {
     throw invalid("gas.actionMarginBps must be an integer of at least 10000");
   }
+  const actionGasHeadroom: unknown = gas?.actionGasHeadroom ?? PAID_EXECUTE_DEFAULTS.actionGasHeadroom;
+  if (typeof actionGasHeadroom !== "bigint" || actionGasHeadroom < 0n) {
+    throw invalid("gas.actionGasHeadroom must be a non-negative bigint");
+  }
   const exitGasBufferBps = gas?.exitGasBufferBps ?? PAID_EXECUTE_DEFAULTS.exitGasBufferBps;
   const capHeadroomBps = gas?.capHeadroomBps ?? PAID_EXECUTE_DEFAULTS.capHeadroomBps;
   const dataFeeHeadroomBps = gas?.dataFeeHeadroomBps ?? PAID_EXECUTE_DEFAULTS.dataFeeHeadroomBps;
@@ -1029,6 +1049,7 @@ function resolveSettings(options: ExecutePaidOptions): Settings {
     capHeadroomBps,
     dataFeeHeadroomBps,
     actionMarginBps,
+    actionGasHeadroom,
     maximumTransactionGas: gas?.maximumTransactionGas,
     minSubmitHeadroomSecs: nonNegativeInteger(
       options.minSubmitHeadroomSecs ?? PAID_EXECUTE_DEFAULTS.minSubmitHeadroomSecs,
@@ -1063,9 +1084,10 @@ async function readFlag(
 }
 
 /**
- * Estimate path for actions without a declared limit. The answer comes from
- * the preflight reader, so a low answer yields a low limit; callers that hold
- * funds at stake declare `action.gasLimit` instead.
+ * Estimate path for actions without a declared limit:
+ * `ceil(estimate * actionMarginBps / 10000) + actionGasHeadroom`. The answer
+ * comes from the preflight reader, so a low answer yields a low limit; callers
+ * that hold funds at stake declare `action.gasLimit` instead.
  */
 async function estimateActionGas(
   reader: PaidChainReader,
@@ -1087,7 +1109,7 @@ async function estimateActionGas(
     to: settings.target,
     data: hexlify(action.data),
   });
-  return ceilDiv(estimate * BigInt(settings.actionMarginBps), BPS);
+  return ceilDiv(estimate * BigInt(settings.actionMarginBps), BPS) + settings.actionGasHeadroom;
 }
 
 /** Newest range first, in ranges the exits serve. */
