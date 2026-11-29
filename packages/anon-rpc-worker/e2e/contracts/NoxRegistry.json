@@ -2,7 +2,7 @@
   "contractName": "NoxRegistry",
   "source": {
     "repository": "https://github.com/hisoka-io/darkpool",
-    "commit": "dda803a3910da1adcb74f750e797e14bd033d091",
+    "commit": "b72ea359b2beb754fbdd81df680e3e31fd6e1b9f",
     "path": "packages/evm-contracts/contracts/nox/NoxRegistry.sol",
     "sha256": "ad8e0847b415391645e98ecbff7aa89d124253235e520ff460d67d9890a0bb4b",
     "openzeppelin": "5.6.1"
