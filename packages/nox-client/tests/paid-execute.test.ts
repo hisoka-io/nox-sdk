@@ -24,7 +24,7 @@ import type {
   RelayerPayload,
 } from "../src/bincode.js";
 import { AdaptiveSurbBudget, NoxClient } from "../src/client.js";
-import { hashExecutionQuoteV1, quoteTypedData } from "../src/paid.js";
+import { hashExecutionQuoteV1, quoteTypedData, validatePaidQuoteRequest } from "../src/paid.js";
 import type { IssuedPaidQuoteV2, PaidQuoteResultV2 } from "../src/paid.js";
 import {
   PAID_EXECUTE_DEFAULTS,
@@ -929,6 +929,78 @@ describe("executePaid", () => {
     await executePaid(client, { ...options, action: generic, dryRun: true });
     expect(chain.estimates[0]).toEqual({ from: getAddress(SANDBOX), to: TARGET, data: hexlify(ACTION_DATA) });
     expect(client.requests[0]!.request.actionGasLimit).toBe(300_000n);
+  });
+
+  it("adds the action gas headroom after the margin on an estimated limit", async () => {
+    const { gasLimit: _declared, ...generic } = ACTION;
+    const run = async (gas?: ExecutePaidOptions["gas"]) => {
+      const { chain, client, options } = setup();
+      chain.estimate = 200_001n;
+      await executePaid(client, { ...options, action: generic, dryRun: true, ...(gas ? { gas } : {}) });
+      return client.requests[0]!.request;
+    };
+    // ceil(200001 * 1.5) = 300002, then the headroom.
+    expect((await run({ actionGasHeadroom: 517_000n })).actionGasLimit).toBe(817_002n);
+    expect((await run({ actionGasHeadroom: 0n })).actionGasLimit).toBe(300_002n);
+    expect((await run()).actionGasLimit).toBe(300_002n);
+    expect((await run({ actionMarginBps: 10_000, actionGasHeadroom: 1n })).actionGasLimit).toBe(200_002n);
+  });
+
+  it("plans the cap on the estimated limit with its headroom", async () => {
+    const { chain, client, options } = setup();
+    chain.estimate = 200_000n;
+    const { gasLimit: _declared, ...generic } = ACTION;
+    await executePaid(client, { ...options, action: generic, gas: { actionGasHeadroom: 517_000n }, dryRun: true });
+    const { request } = client.requests[0]!;
+    expect(request.actionGasLimit).toBe(817_000n);
+    expect(request.maximumTransactionGas).toBe(
+      planPaidGas({
+        paymentGasLimit: 1_400_000n,
+        actionGasLimit: 817_000n,
+        calldataGas: paidExecuteCalldata(ACTION_DATA, 0, 64).gas,
+      }).maximumTransactionGas,
+    );
+  });
+
+  it("uses a declared action gas limit as given, without the headroom", async () => {
+    const { chain, client, options } = setup();
+    await executePaid(client, { ...options, gas: { actionGasHeadroom: 517_000n }, dryRun: true });
+    expect(client.requests[0]!.request.actionGasLimit).toBe(1_600_000n);
+    expect(chain.calls.some((call) => call.data.startsWith(ABI.getFunction("predictSandbox")!.selector))).toBe(
+      false,
+    );
+  });
+
+  it("refuses an action gas headroom that is not a non-negative bigint", async () => {
+    const { client, options } = setup();
+    for (const actionGasHeadroom of [-1n, 1, "1", 1.5]) {
+      await expect(
+        executePaid(client, {
+          ...options,
+          gas: { actionGasHeadroom } as unknown as ExecutePaidOptions["gas"],
+        }),
+      ).rejects.toThrow("gas.actionGasHeadroom must be a non-negative bigint");
+    }
+    expect(client.requests).toHaveLength(0);
+  });
+
+  it("quotes and settles a zero-value checkpoint() call on the pool", async () => {
+    const pool = `0x${"d0".repeat(20)}`;
+    const checkpoint = getBytes(new Interface(["function checkpoint()"]).encodeFunctionData("checkpoint", []));
+    expect(hexlify(checkpoint)).toBe("0xc2c4c5c1");
+    const { chain, client, options } = setup();
+    chain.estimate = 30_000n;
+    const action: PaidAction = { target: pool, data: checkpoint };
+    const result = await executePaid(client, { ...options, action, gas: { actionGasHeadroom: 517_000n } });
+    expect(chain.estimates[0]).toEqual({ from: getAddress(SANDBOX), to: getAddress(pool), data: "0xc2c4c5c1" });
+    const { request } = client.requests[0]!;
+    expect(() => validatePaidQuoteRequest(request, chain.timestamp)).not.toThrow();
+    expect(hexlify(request.actionTarget)).toBe(pool);
+    expect(hexlify(request.actionCalldataHash)).toBe(keccak256(checkpoint));
+    expect(request.actionGasLimit).toBe(562_000n);
+    const [, , actionData] = ABI.decodeFunctionData("execute", client.submissions[0]!.calldata);
+    expect(actionData).toBe("0xc2c4c5c1");
+    expect(result).toMatchObject({ status: "settled" });
   });
 
   it("adds the data fee to the cap without sending calldata before the quote", async () => {

@@ -159,7 +159,16 @@ defaults to `mixnetChainReader(client)`: every read goes through the mixnet and 
 answers it from its latest block. The amount at risk is fixed by local checks on the signed quote and by the
 payment proof. When `action.gasLimit` is given, the gas limits are local too. When it is omitted, the limit
 is estimated through the `preflight` reader (`eth_estimateGas` from the predicted sandbox, times
-`gas.actionMarginBps`) and so trusts that reader's answer; declare the limit for actions that move funds.
+`gas.actionMarginBps`, plus `gas.actionGasHeadroom`) and so trusts that reader's answer; declare the limit
+for actions that move funds.
+
+**DarkPool actions.** A DarkPool call that inserts leaves can also write a tree checkpoint, and a
+checkpoint can fall due between the estimate and execution, so an estimate taken before it is due misses
+that gas. Either declare `action.gasLimit` with the checkpoint bound included, or pass that bound as
+`gas.actionGasHeadroom`. The bound for a tree of `leafCount` leaves is
+`51000 + 23300 * (bitLength(leafCount) - 1)` for `leafCount` from 1 to 2^32 - 1, about 517,000 gas at 2^20
+leaves, the same bound as `checkpointGasHeadroom` in darkpool's adaptors; read `leafCount` from
+`getNextLeafIndex()` on the pool, and on an empty pool use the one-leaf value, 51,000. A declared `action.gasLimit` is used as given, with no margin or headroom.
 For evidence that is independent of every exit, pass the same `rpcChainReader(send)` as `chain`.
 
 #### Lower-level methods
